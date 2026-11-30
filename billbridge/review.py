@@ -34,6 +34,12 @@ def find_conflicts(record: ProjectRecord, rules: dict, recommendation: dict | No
     """
     conflicts: list[str] = []
     standard = rules["standard_hours_per_unit"]
+    for w in record.guard_withheld:
+        conflicts.append(
+            f"Content guard withheld {w['source'].replace('_', ' ')} {w['ref']} from the AI agent "
+            f"(matched: {', '.join(w['rules'])}). It looks like an instruction, not evidence; "
+            "read it below and in the source system before deciding."
+        )
     if recommendation is None:
         conflicts.append(
             f"No recommendation: the AI agent failed {record.retry_count} attempts. "
@@ -63,7 +69,8 @@ def find_conflicts(record: ProjectRecord, rules: dict, recommendation: dict | No
             conflicts.append(
                 "§4.2 (make-ready, up to "
                 f"{rules['complex_cap_hours_per_unit']} h/unit) applies only with documented make-ready "
-                "justification, and the source data contains none. Without it, §4.1 caps billing at "
+                "justification, and the source data contains no approved one (field notes are not an approval). "
+                "Without it, §4.1 caps billing at "
                 f"{band_cap} h ({round(hours - band_cap, 2)} h less)."
             )
     if record.variance is not None and record.variance < -rules["complex_threshold"]:
@@ -97,6 +104,8 @@ def build_proposal(record: ProjectRecord, rules: dict, run_id: str, billing_peri
             "variance": record.variance,
             "exception_type": record.exception_type,
             "exception_details": record.exception_details,
+            "field_notes_untrusted": record.field_notes,
+            "withheld_from_model": [{k: w[k] for k in ("source", "ref", "rules", "text")} for w in record.guard_withheld],
         },
         "source": record.resolution_source or "ai_agent_failed",
         "recommendation": rec.get("recommendation") if rec else None,
@@ -134,6 +143,8 @@ def render_review(item: dict) -> str:
         f"  recorded {ev['recorded_hours']} h for {ev['units']} units",
         f"  {ev['exception_type']} exception: {ev['exception_details']}",
     ]
+    for note in ev.get("field_notes_untrusted", []):
+        lines.append(f"  field note {note['entry_id']} (untrusted): {note['note']}")
     if p["explanation"]:
         lines.append(f"  explanation: {p['explanation']}")
     if p["confidence"] is not None:

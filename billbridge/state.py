@@ -40,6 +40,10 @@ class ProjectRecord:
     agent_status: str | None = None  # None | "in_progress" | "done"
     review_id: str | None = None
     approval: dict | None = None  # what the reviewer authorized (action, target, version, expiry)
+    # M4: controls
+    field_notes: list[dict] = field(default_factory=list)  # untrusted free text from time entries (redacted at intake)
+    redactions: dict = field(default_factory=dict)  # C2: counts per type removed at intake, never the values
+    guard_withheld: list[dict] = field(default_factory=list)  # C1: untrusted text kept out of the model input
 
 
 @dataclass

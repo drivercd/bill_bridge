@@ -21,3 +21,18 @@ REVIEW_WINDOW_HOURS = 48          # supervisor decision window (2 business days,
 APPROVAL_VALIDITY_HOURS = 72      # an approval must be executed within this window or be re-reviewed
 MAX_COMMIT_ATTEMPTS = 3           # invoicing API attempts per commit, same idempotency key
 COMMIT_BACKOFF_SECONDS = (2, 4, 8)
+
+# M4: kill switch. A file named HALT in the output folder, or BILLBRIDGE_HALT set in the
+# environment, stops every run before its next model call or invoice load.
+HALT_FILE = "HALT"
+
+
+def halt_reason(out_dir) -> str | None:
+    from pathlib import Path
+
+    if os.environ.get("BILLBRIDGE_HALT"):
+        return f"BILLBRIDGE_HALT={os.environ['BILLBRIDGE_HALT']}"
+    path = Path(out_dir) / HALT_FILE
+    if path.exists():
+        return path.read_text().strip() or "halt file present"
+    return None
