@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .redact import redact_obj
 from .state import utc_now
 
 
@@ -42,6 +43,8 @@ class ExecutionLog:
         if stop_reason:
             entry["stop_reason"] = stop_reason
         entry.update(extra)
+        # M4 C2: nothing sensitive is written to the log, whatever the caller passed.
+        entry, _ = redact_obj(entry)
         self.entries.append(entry)
         if self.store is not None:
             self.store.append_log(entry)

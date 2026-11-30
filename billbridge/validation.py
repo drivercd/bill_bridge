@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from datetime import date
 
+from .redact import redact
 from .state import ProjectRecord
 
 
@@ -65,6 +66,13 @@ def validate_and_match(hours_rows: list[dict], units_rows: list[dict], clients: 
                 errors.append(f"invalid hours '{entry['hours']}' on {entry_id}")
             else:
                 total_hours += hours
+            # M4 (C2): free-text notes are redacted as they are read, before they reach the state.
+            note = (entry.get("notes") or "").strip()
+            if note:
+                clean, counts = redact(note)
+                record.field_notes.append({"entry_id": entry_id, "note": clean})
+                for label, n in counts.items():
+                    record.redactions[label] = record.redactions.get(label, 0) + n
 
         unit_rows = units_by_project.get(project_id, [])
         units = None

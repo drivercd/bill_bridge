@@ -22,7 +22,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config, detection, finalize, loader, rules_engine, validation
+from . import config, detection, finalize, guard, loader, rules_engine, validation
 from .agent import ExceptionAgent, WorkerCrash  # noqa: F401  (re-exported)
 from .audit import ExecutionLog
 from .contracts import ContractLibrary
@@ -135,6 +135,18 @@ class Workflow:
     # -- the run ------------------------------------------------------------------
 
     def _advance(self, state: RunState, log: ExecutionLog) -> RunState:
+        # M4 kill switch: checked before any work, so no model call or invoice load happens.
+        reason = config.halt_reason(self.out_dir)
+        if reason:
+            state.status = "halted"
+            state.stop_reason = f"halted: {reason}"
+            state.notify_supervisor(f"Run {state.run_id} halted by kill switch: {reason}")
+            log.log("halt", "code", "halted", stop_reason=state.stop_reason, output_summary=f"phase={state.phase}; resume after the switch is cleared")
+            self._checkpoint(state, log, "halt")
+            return state
+        if state.status == "halted":
+            state.status = "resumed"
+            state.stop_reason = None
         if state.phase == "start":
             if self._intake(state, log) is not None:
                 return state
@@ -170,6 +182,14 @@ class Workflow:
             hours_rows, units_rows = loader.load_period(self.data_dir, period, state.project_filter)
         except loader.DataLoadError as exc:
             return self._stop(state, log, step, str(exc))
+        # M4 C1: contracts are retrieved documents the model will read. Each must match the
+        # fingerprint the AR manager approved, or the run stops before any model call.
+        try:
+            pins = guard.verify_contracts(self.data_dir, clients, {r["client_id"] for r in units_rows if r.get("client_id") in clients})
+        except guard.ContractIntegrityError as exc:
+            log.log("c1_content_guard", "code", "blocked", stop_reason=str(exc))
+            return self._stop(state, log, step, str(exc))
+        log.log("c1_content_guard", "code", "ok", output_summary=f"contract pins verified: {sorted((k, v[:12]) for k, v in pins.items())}")
         if not hours_rows and not units_rows:
             return self._stop(state, log, step, f"no records found for period {period}")
         log.log(step, "code", "ok", str(self.data_dir), f"{len(hours_rows)} time entries, {len(units_rows)} unit records")
@@ -186,6 +206,9 @@ class Workflow:
                 state.notify_supervisor(f"{record.project_id} skipped: {reason}")
                 log.log(step, "code", "early_stop", project_id=record.project_id, stop_reason=reason)
             else:
+                if record.redactions:
+                    log.log("c2_redaction", "code", "redacted", project_id=record.project_id,
+                            output_summary=f"removed from field notes at intake: {record.redactions}")
                 log.log(
                     step, "code", "ok",
                     f"hours={record.hours} units={record.units}",
@@ -247,6 +270,14 @@ class Workflow:
                 self._checkpoint(state, log, f"7b_agent_start_{pid}")
                 result = agent.run(record, rules)
                 state.model_calls += len(result.attempts)
+                record.guard_withheld = [{**w.log_view(), "text": w.text} for w in result.withheld]
+                for w in result.withheld:
+                    # The log gets the id, the rules and a hash, not the text.
+                    log.log("c1_content_guard", "code", "withheld", project_id=pid,
+                            output_summary=f"{w.source} {w.ref} kept out of the model input", **{"guard": w.log_view()})
+                if result.prompt_redactions:
+                    log.log("c2_redaction", "code", "redacted", project_id=pid,
+                            output_summary=f"removed from model input: {result.prompt_redactions}")
                 for attempt in result.attempts:
                     log.log(
                         "7b_ai_agent", "model", "ok" if attempt.ok else "retry",

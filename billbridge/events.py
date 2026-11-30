@@ -25,6 +25,7 @@ import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .redact import redact
 from .review import DECISIONS
 
 KNOWN_TYPES = {"review.decision", "timer.tick", "commit.retry", "run.requested"}
@@ -137,7 +138,7 @@ class EventHandler:
             item["review_id"], item["status"],
             status=status, decision=decision, decided_by=e.get("reviewer", "unknown"), decided_role=role,
             decided_at=self.wf.now_iso(), decision_event_id=e["event_id"], authorized_hours=hours,
-            approval_expires_at=approval_expires, note=e.get("note"),
+            approval_expires_at=approval_expires, note=redact(e.get("note") or "")[0] or None,
         )
         if not won:  # another decision landed between our read and write
             return "ignored", "review was decided concurrently; this decision has no effect", run_id

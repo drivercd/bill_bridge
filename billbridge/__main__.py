@@ -92,6 +92,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("invoices", help="list what the simulated Invoicing System actually holds")
     _common(p)
+
+    p = sub.add_parser("halt", help="kill switch: stop all runs before their next model call or invoice load")
+    _common(p)
+    p.add_argument("--reason", required=True)
+    p.add_argument("--by", required=True, help="who pulled the switch (job title)")
+
+    p = sub.add_parser("unhalt", help="clear the kill switch; halted runs continue with `resume`")
+    _common(p)
     return parser
 
 
@@ -206,6 +214,17 @@ def main(argv: list[str] | None = None) -> int:
         if state.status == "awaiting_review":
             print("Next: python -m billbridge review --reviewer <name>")
         return 0 if state.status in ("completed", "awaiting_review") else 1
+
+    if cmd in ("halt", "unhalt"):
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        flag = args.out_dir / config.HALT_FILE
+        if cmd == "halt":
+            flag.write_text(f"{args.reason} (by {args.by})")
+            print(f"HALTED: {flag} written. No run will call the model or load an invoice until `unhalt`.")
+        else:
+            flag.unlink(missing_ok=True)
+            print("Kill switch cleared. Continue halted runs with: python -m billbridge resume RUN_ID")
+        return 0
 
     wf = make_workflow(args)
     if cmd == "review":

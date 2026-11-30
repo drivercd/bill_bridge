@@ -14,6 +14,8 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
+from .redact import redact_obj as _redact_obj  # M4 C2: raw events and log rows are redacted
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     run_id         TEXT PRIMARY KEY,
@@ -211,7 +213,7 @@ class Store:
             c.execute(
                 "INSERT INTO events (event_id, event_type, run_id, payload_json, received_at, outcome, detail)"
                 " VALUES (?,?,?,?,?,?,?)",
-                (event["event_id"], event.get("type", "?"), event.get("run_id"), json.dumps(event), now, outcome, detail),
+                (event["event_id"], event.get("type", "?"), event.get("run_id"), json.dumps(_redact_obj(event)[0]), now, outcome, detail),
             )
             c.execute(
                 "INSERT INTO event_receipts (event_id, received_at, outcome, detail) VALUES (?,?,?,?)",
@@ -263,6 +265,7 @@ class Store:
     # -- execution log ------------------------------------------------------
 
     def append_log(self, entry: dict) -> None:
+        entry, _ = _redact_obj(entry)  # M4 C2: every writer of the log goes through here
         with self.tx() as c:
             c.execute(
                 "INSERT INTO execution_log (run_id, step, timestamp, actor, status, project_id, entry_json)"

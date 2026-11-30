@@ -5,10 +5,11 @@ AI-assisted billing reconciliation for engineering services: faster, more accura
 BillBridge is the Team 3 Enterprise AI group project (Chad Driver, Jorja Baker, Minh Pham,
 Sao Lognon, Yohanes Teka). It is built around an illustrative case company, **Meridian Engineering
 Services**, which designs fiber routes and pole attachments for telecom and utility clients.
-This repository holds the **Milestone 3 (M3) prototype**: the M2 pipeline (one client, codified
-billing rules, mock data, a real LLM call for complex exceptions) plus a human checkpoint,
-an event-driven path, durable state in SQLite, and recovery from interruptions and lost
-acknowledgements. The M3 design and test evidence are in [`docs/m3/`](docs/m3/).
+This repository holds the **Milestone 4 (M4) prototype**: the M2 pipeline (one client, codified
+billing rules, mock data, a real LLM call for complex exceptions), the M3 human checkpoint,
+event handling, durable state and recovery, and two M4 risk controls enforced in code:
+an **untrusted-content guard** (C1) and **sensitive-data redaction** (C2), plus a kill switch.
+Design and test evidence: [`docs/m3/`](docs/m3/) and [`docs/m4/`](docs/m4/).
 
 ## The problem
 
@@ -148,6 +149,7 @@ and a double click, a lost invoicing acknowledgement, and a timeout) is one scri
 | `resume RUN_ID` | Continue a run from its saved checkpoint |
 | `retry-commit RUN_ID --reviewer NAME` | AR manager releases a held invoice load (same idempotency key) |
 | `status` / `invoices` | Runs, review queue and commits / what the receiving system actually holds |
+| `halt --reason T --by TITLE` / `unhalt` | M4 kill switch: every run stops before its next model call or invoice load; `resume` continues |
 
 Every command takes `--out-dir` (default `output`), `--data-dir` (default `data`), `--llm mock|live`
 and `--invoicing-fault unavailable|lost_ack` (inject a fault into the next Invoicing System call).
@@ -165,6 +167,17 @@ so consistency comes from the schema, the citation check and the retry rules ins
 The live path has been exercised up to the API (a bad key is retried three times, then escalated)
 but has not yet been run end to end with a real key.
 
+## Risk controls (M4)
+
+| Control | Risk it addresses | Where it runs (code) |
+|---|---|---|
+| **C1 untrusted-content guard** | An instruction hidden in a time-entry note or a contract steers the AI's billable hours | Contract files must match the SHA-256 pin in `clients.json` (`contract_sha256`) or the run stops before any model call (`workflow._intake`). Field notes and retrieved sections are screened before the prompt is built; a match is withheld from the model, logged by id and hash, and flagged to the reviewer (`guard.py`, `agent.py`) |
+| **C2 sensitive-data redaction** | Phone numbers, emails, SSNs, bank accounts or API keys in free text end up in the log, the database or the model provider | Field notes redacted at intake (`validation.py`), the full prompt redacted before the provider call (`agent.py`), every log row and raw event redacted at write (`audit.py`, `store.py`, `events.py`) |
+| Kill switch | Anything going wrong in production | `python -m billbridge halt` writes `HALT` in the output folder (or set `BILLBRIDGE_HALT`); checked before every step (`workflow._advance`) |
+
+Changing a contract means the AR manager approves the new file and its new `contract_sha256` in
+a pull request. Time-entry notes are an optional `notes` column in `time_tracking.csv`.
+
 ## Outputs and state
 
 | File in `--out-dir` | Contents |
@@ -179,8 +192,9 @@ but has not yet been run end to end with a real key.
 ## Tests
 
 ```bash
-python -m pytest              # 30 tests: the M2 cases plus M3 oversight, events and recovery
+python -m pytest              # 41 tests: M2 cases, M3 oversight and recovery, M4 controls
 python scripts/m3_cases.py    # the four M3 report cases; writes docs/m3/test_evidence.md
+python scripts/m4_controls.py # M4 blocked + normal cases; writes docs/m4/control_evidence.md
 ```
 
 | Test | Input | Expected |
@@ -193,6 +207,10 @@ python scripts/m3_cases.py    # the four M3 report cases; writes docs/m3/test_ev
 | M3 case 3: duplicates and retry | Same event 3 times, double click, a 503, period-close twice | One effect, one invoice, one idempotency key, one run |
 | M3 case 4: crash and lost ack | Worker dies in the agent step; 504 after the invoice was created | Resume skips finished steps, no duplicate review items; lookup binds to the existing invoice |
 | Plus | Stale version, unknown event, unauthorized role, approval expiry, half-processed event, duplicate period | See [`tests/test_m3_oversight.py`](tests/test_m3_oversight.py) |
+| M4 C1 blocked | Injected note on TT-0011; edited contract | Not in model input; logged by id+hash; flagged; edited contract stops the run with 0 model calls |
+| M4 C1 normal | Genuine make-ready note, pinned contract | Note and §4.2 reach the model; invoice line 30.0 h |
+| M4 C2 blocked | Made-up phone, email, SSN, account, API key in notes | None of the values in model input, log, or any file written |
+| M4 C2 normal | Full mock period | Nothing redacted; M2 numbers unchanged. See [`tests/test_m4_controls.py`](tests/test_m4_controls.py) |
 
 ## Repository layout
 
@@ -211,6 +229,8 @@ billbridge/
   contracts.py               Mock contract lookup (keyword retrieval over contract Markdown)
   agent.py                   Steps 7b–9: AI agent, output schema, validation, retry
   review.py                  Step 10: review proposal, conflict checks, reviewer view, simulated supervisor
+  guard.py                   M4 C1: contract pinning and instruction screening of untrusted text
+  redact.py                  M4 C2: sensitive-data redaction patterns
   finalize.py                Step 11: staging, review queue, metrics
   state.py, audit.py         Run state, checkpoint and execution log
 data/
@@ -219,8 +239,9 @@ data/
   clients.json               Per-client billing rules
   contracts/                 Mock contract documents
 examples/                    Sample supervisor decisions and event files (inbox = simulated webhook)
-scripts/                     demo_m3.sh walkthrough, m3_cases.py report evidence
+scripts/                     demo_m3.sh walkthrough, m3_cases.py / m4_controls.py report evidence
 docs/m3/                     M3 design notes, decision records, diagrams, test evidence
+docs/m4/                     M4 report source, updated component diagram, control evidence
 tests/                       End-to-end tests
 ```
 
@@ -240,11 +261,13 @@ All data is synthetic. No real HR, client or contract data is used.
 | Durable state and resume from checkpoint | Implemented (SQLite) |
 | Invoice load with idempotency key, lookup after uncertain outcome | Implemented against a simulated Invoicing System |
 | Time-tracking, units and contract data | Mock |
+| Untrusted-content guard (C1), sensitive-data redaction (C2), kill switch | Implemented (M4) |
+| Sign-in and role table for reviewers (role is self-declared in events today) | Planned; condition for production |
 | Review web UI, notifications, Chroma index, monitoring dashboard | Planned |
 
-## Roadmap (M4 and beyond)
+## Roadmap (after M4)
 
-- Governance, security and risk assessment (M4).
+- Replace the self-declared reviewer role in decision events with sign-in and a role table.
 - Build a labeled set of 20+ complex cases to measure citation accuracy and calibrate confidence.
 - Replace the command-line checkpoint with a web review UI with SSO roles.
 - Replace SQLite with managed PostgreSQL and the keyword lookup with a Chroma index.

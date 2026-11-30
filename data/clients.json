@@ -4,7 +4,8 @@
     "contract": "contracts/northline_telecom_msa.md",
     "standard_hours_per_unit": 8.0,
     "tolerance": 0.15,
-    "complex_threshold": 0.50,
-    "complex_cap_hours_per_unit": 10.0
+    "complex_threshold": 0.5,
+    "complex_cap_hours_per_unit": 10.0,
+    "contract_sha256": "626322a04177458abb397081f1018e8d8062352e79a6643e15b8163077f6fff5"
   }
 }
