@@ -1,274 +1,111 @@
-# BillBridge
+# BillBridge Console Simulation (UI prototype)
 
-AI-assisted billing reconciliation for engineering services: faster, more accurate invoicing.
+> **Simulation only.** This is a clickable mockup of the reviewer-facing BillBridge UI. Every client, figure and event is mock data. The page doesn't call the pipeline, a model, or any real system.
 
-BillBridge is the Team 3 Enterprise AI group project (Chad Driver, Jorja Baker, Minh Pham,
-Sao Lognon, Yohanes Teka). It is built around an illustrative case company, **Meridian Engineering
-Services**, which designs fiber routes and pole attachments for telecom and utility clients.
-This repository holds the **Milestone 4 (M4) prototype**: the M2 pipeline (one client, codified
-billing rules, mock data, a real LLM call for complex exceptions), the M3 human checkpoint,
-event handling, durable state and recovery, and two M4 risk controls enforced in code:
-an **untrusted-content guard** (C1) and **sensitive-data redaction** (C2), plus a kill switch.
-Design and test evidence: [`docs/m3/`](docs/m3/) and [`docs/m4/`](docs/m4/).
+This folder holds a single-file, interactive prototype of the BillBridge reconciliation console. It shows how the billing supervisor and the AR manager would use the system on one period run: from the pipeline's results, through exception review, to signing the invoice. It was built for the Team 3 final presentation. It follows the "review web UI" that M3 and M4 list as planned future work.
 
-## The problem
-
-Meridian bills each project for **billable hours** and **billable units**. These live in two
-systems that aren't connected:
-
-- Hours are logged against the project number in an HR-governed time-tracking system.
-- Units completed are recorded in the engineering workspace.
-
-At the start of every billing cycle, a supervisor reconciles the two by hand before anything
-can be invoiced. With workload up and staff short, that manual QC step now delays invoices,
-causes billing errors and disputes, and slows cash collection.
-
-## The approach: workflow first, agent second
-
-BillBridge automates the routine pull, validate and load path with **deterministic code**, and
-uses a **bounded AI agent** only for exceptions that need judgment. Supervisors review only the
-projects that need a decision, and each one comes with an AI-prepared explanation, a suggested
-resolution, and contract citations.
-
-Three design decisions shape the system:
-
-1. **Deterministic workflow, bounded agent.** Extraction, matching, validation, routing, retries
-   and stop conditions are code. The model is called in exactly one place (complex exceptions)
-   and can use exactly one tool (contract lookup).
-2. **Retrieval-augmented exceptions.** The agent receives contract clauses and must cite them.
-   An output without a valid citation is rejected and retried.
-3. **Human approval for every exception.** Nothing that went through the rules engine or the
-   agent is staged for invoicing without a supervisor decision.
-4. **Durable, idempotent execution (M3).** Run state, review items, events and invoice commits
-   live in SQLite. Every event carries an id that is de-duplicated, and every external commit
-   carries an idempotency key saved before the call.
-
-## Success metrics
-
-| Measure | Baseline | Target |
-|---|---|---|
-| Invoice cycle time after period close | 15 days | ≤ 3 days |
-| Auto-clear rate (projects that skip supervisor review) | 0% | 70–80% |
-| Supervisor hours per billing cycle | n/a | ≤ 25 |
-| Billing error / dispute rate | n/a | < 2% |
-| Exception recommendation acceptance rate | n/a | ≥ 80% |
-
-On the bundled mock period (20 projects: 17 clean, 2 simple exceptions, 1 complex), the
-prototype auto-clears **85%**. That shows the routing works; it is not a production estimate.
-
-## How a run works
-
-```
- 1 Input trigger ──► 2 Load data ──► 3 Validate & match ──► 4 Detect exceptions
-   (billing period)   (hours, units,   (invalid record:         (none / simple / complex)
-                       contracts)       early stop, notify)              │
-                                                                         ▼
-                                                        5 Exceptions found?
-                                             no ◄──────────────┴──────────────► yes
-                                             │                                  │
-                                    auto-clear, stage           6 Simple? ──► 7a Rules engine
-                                    as recorded                   Complex ──► 7b AI agent
-                                                                              (contract lookup)
-                                                                                  │
-                                                                     8 Validate AI output
-                                                                     9 Retry (max 3), then
-                                                                       escalate to a human
-                                                                                  │
-                                                                10 Supervisor review
-                                                                   approve / modify / reject
-                                                                                  │
-                                                                11 Finalize & output
-                                                                                  │
-                                                                12 Load draft invoice (M3)
-                                                                   idempotency key; AR manager
-                                                                   signs off before it is sent
-```
-
-| Step | Actor | What it does | On failure |
-|---|---|---|---|
-| 1. Input trigger | code | Starts a run for a billing period (`YYYY-MM`) and optional project | Stop the run, notify supervisor |
-| 2. Load data | code | Reads `time_tracking.csv`, `units.csv`, client rules and contracts; filters by period | Missing file or columns: stop the run |
-| 3. Validate & match | code | Checks required fields, duplicate entries, dates, hour ranges, units; totals hours per project; computes hours per unit and variance against the contract standard | Invalid record is skipped (never sent to the model), logged, supervisor notified |
-| 4. Detect exceptions | code | Classifies each project as `none`, `simple` or `complex` from the variance | Unclassifiable: treated as complex |
-| 5–6. Branch | code | No exception: auto-clear. Simple: rules engine. Complex: AI agent | Unknown type: AI agent |
-| 7a. Rules engine | code | Applies the contract's variance rules (for example, cap at standard + 15%) | No rule matches: AI agent |
-| 7b. AI exception agent | model | Retrieves contract sections, returns a JSON recommendation with billable hours, explanation, confidence and citations | API error or invalid output: retry |
-| 8. Validate AI output | code | Schema check, required fields, at least one citation to a section that was actually retrieved | Retry with feedback on what was wrong |
-| 9. Retry & fallback | code | Up to 3 attempts per exception | Escalate to human review |
-| 10. Supervisor review | human | One review item per exception in SQLite; the run pauses (`awaiting_review`). Decisions arrive as events: approve, modify (set hours) or reject | No decision in 48 h: escalated to the AR manager. Nothing is ever auto-approved |
-| 11. Finalize & output | code | Checks each approval is still valid (72 h), writes staged records, review queue, metrics, log and checkpoint | Expired approval: back to review |
-| 12. Load draft invoice | code | Saves the idempotency key and payload hash, then creates one draft invoice in the Invoicing System | 503: retry same key. 504: look up the key before resending. 3 failures or a conflict: held for the AR manager |
-
-### Billing rules for the M2 client
-
-The single M2 client is **Northline Telecom (illustrative)**, client ID `NLT`. Its rules are in
-[`data/clients.json`](data/clients.json) and its mock contract is
-[`data/contracts/northline_telecom_msa.md`](data/contracts/northline_telecom_msa.md).
-
-| Variance vs 8.0 h/unit standard | Type | Resolution | Contract |
-|---|---|---|---|
-| Within ±15% | none | Auto-clear, bill as recorded | §4.1 |
-| +15% to +50% | simple | Rules engine caps at 9.2 h/unit | §4.1 |
-| −15% to −50% | simple | Rules engine bills recorded hours | §4.3 |
-| Above +50% or below −50% | complex | AI agent recommends, citing the contract | §4.2, §4.3 |
-
-## Quick start
-
-Requires Python 3.10 or newer.
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env            # optional; mock mode needs no key
-
-python -m billbridge run --billing-period 2026-09     # pauses at the human checkpoint
-python -m billbridge review --reviewer "Your name"    # interactive approve / modify / reject
-python -m billbridge invoices                          # what the simulated Invoicing System holds
-```
-
-`python run_reconciliation.py --billing-period 2026-09` still works and is the same as
-`python -m billbridge run`. Add `--simulate-supervisor` for the M2 behavior (every exception
-approved by a simulated supervisor), which gives the M2 summary: 20 projects, 17 auto-cleared,
-2 simple and 1 complex exception, auto-clear rate 0.85, 1 model call.
-
-The full M3 walkthrough (crash and resume, decisions arriving as webhook files with a duplicate
-and a double click, a lost invoicing acknowledgement, and a timeout) is one script:
-
-```bash
-./scripts/demo_m3.sh
-```
-
-### Commands
-
-| Command | Purpose |
+| File | What it is |
 |---|---|
-| `run --billing-period YYYY-MM [--project-id P] [--run-id R]` | Start a run. Pauses with status `awaiting_review` when there are exceptions |
-| `review --reviewer NAME [--role supervisor\|ar_manager] [--review-id ID --decision approve\|modify\|reject --hours H --note T] [--show]` | The human checkpoint. Without `--decision` it prompts |
-| `event FILE...` / `inbox FOLDER` | Handle event JSON files (simulated webhook), see [`examples/inbox/`](examples/inbox/) |
-| `tick [--now ISO]` | Timer event: expire overdue reviews and escalate them to the AR manager |
-| `resume RUN_ID` | Continue a run from its saved checkpoint |
-| `retry-commit RUN_ID --reviewer NAME` | AR manager releases a held invoice load (same idempotency key) |
-| `status` / `invoices` | Runs, review queue and commits / what the receiving system actually holds |
-| `halt --reason T --by TITLE` / `unhalt` | M4 kill switch: every run stops before its next model call or invoice load; `resume` continues |
+| `billbridge_console.html` | The prototype. Self-contained HTML, CSS and JavaScript with no external dependencies. |
+| `README.md` | This write-up. |
 
-Every command takes `--out-dir` (default `output`), `--data-dir` (default `data`), `--llm mock|live`
-and `--invoicing-fault unavailable|lost_ack` (inject a fault into the next Invoicing System call).
-`run` also takes `--simulate-crash agent` (the worker dies inside the AI agent step) and
-`--decisions FILE` (scripted decisions, see [`examples/supervisor_decisions.json`](examples/supervisor_decisions.json)).
+A hosted copy is also published as a private Claude artifact for the presentation. Only people the owner shares it with can open it.
 
-### Live model mode
+## How to open it
 
-Set `ANTHROPIC_API_KEY` and run with `--llm live`. The agent calls `claude-opus-5-5` by default
-(override with `BILLBRIDGE_MODEL`) with low effort and output constrained to a JSON schema, and
-it enables the API's server-side fallback so a policy decline is retried on another model. The M2
-report specified temperature 0.0–0.2. Current Claude models don't accept a temperature setting,
-so consistency comes from the schema, the citation check and the retry rules instead.
+1. Download or clone the repo.
+2. Double-click `docs/ui/billbridge_console.html`, or open it in any current browser (Chrome, Edge, Firefox or Safari).
 
-The live path has been exercised up to the API (a bad key is retried three times, then escalated)
-but has not yet been run end to end with a real key.
+There's nothing to install and no server to run. The page makes no network requests, so it works offline. State lives only in the open tab: a page reload or **Reset simulation** starts over.
 
-## Risk controls (M4)
+## What it simulates
 
-| Control | Risk it addresses | Where it runs (code) |
+The data comes straight from the repo's mock period. That's `data/units.csv`, `data/time_tracking.csv` and the Northline Telecom MSA in `data/contracts/`, with the rules in `data/clients.json`.
+
+| Item | Value in the simulation | Source |
 |---|---|---|
-| **C1 untrusted-content guard** | An instruction hidden in a time-entry note or a contract steers the AI's billable hours | Contract files must match the SHA-256 pin in `clients.json` (`contract_sha256`) or the run stops before any model call (`workflow._intake`). Field notes and retrieved sections are screened before the prompt is built; a match is withheld from the model, logged by id and hash, and flagged to the reviewer (`guard.py`, `agent.py`) |
-| **C2 sensitive-data redaction** | Phone numbers, emails, SSNs, bank accounts or API keys in free text end up in the log, the database or the model provider | Field notes redacted at intake (`validation.py`), the full prompt redacted before the provider call (`agent.py`), every log row and raw event redacted at write (`audit.py`, `store.py`, `events.py`) |
-| Kill switch | Anything going wrong in production | `python -m billbridge halt` writes `HALT` in the output folder (or set `BILLBRIDGE_HALT`); checked before every step (`workflow._advance`) |
+| Client / period | Northline Telecom (NLT), 2026-09, run `run-257d66c4` | M2/M4 mock run |
+| Projects | 20 (P-101 to P-120), 145 time entries | `data/*.csv` |
+| Auto-clear | 17 of 20 (85%) within the 15% tolerance | M2 result |
+| Simple exceptions | P-107 (+18.8%) capped to 36.8 h; P-114 (+25.0%) capped to 55.2 h under MSA §4.1 (9.2 h/unit) | rules engine |
+| Complex exception | P-102: 120.0 h on 3 units. The agent recommends **30.0 h** under §4.2 (10.0 h/unit cap) with confidence 0.82, citing §4.2 and field note TT-0010 | M2 agent output |
+| Code-flagged conflict | §4.1 would give 27.6 h, a 2.4 h gap the reviewer must confirm (risk R3) | M3 review screen |
+| Final invoice | INV-28129B84, 20 lines, **863.5 h**, idempotency key `run-257d66c4:2026-09:batch-1` | M4 control evidence |
+| Contract pin | MSA SHA-256 `626322a04177…` | `data/clients.json` |
 
-Changing a contract means the AR manager approves the new file and its new `contract_sha256` in
-a pull request. Time-entry notes are an optional `notes` column in `time_tracking.csv`.
+The **Invoices** tab adds five sample invoices for two more illustrative clients, Harbor Fiber and Cascade Power Co-op. These echo the three-client assumption in the M3 cost model and show the list in different states. They are sample history and are not driven by the pipeline data.
 
-## Outputs and state
+## Roles
 
-| File in `--out-dir` | Contents |
+Use the **Viewing as** buttons in the toolbar to switch roles. Each action is enabled only for the role that owns it, matching the governance in M3 and M4.
+
+| Role | Can do in the UI |
 |---|---|
-| `billbridge.db` | SQLite: `runs` (checkpoint JSON + hash), `review_items`, `events`, `event_receipts`, `invoice_commits`, `execution_log` |
-| `invoicing_system.db` | The simulated Invoicing System's own records (`invoices`, `requests`), used to verify effects |
-| `invoicing_staging.json` | Approved lines with their approval (who, version, expiry) and contract citations |
-| `review_queue.json` | Everything not staged: invalid records, escalations, rejections, pending reviews |
-| `execution_log.json` | JSON export of the run's log: step, timestamp, actor, status, event id, idempotency key, tokens |
-| `state_checkpoint.json` | JSON export of the latest run state (the authoritative copy is in SQLite) |
+| **Billing supervisor** | Approve, override (note required) or hold each exception. Decide open exceptions on other invoices and resubmit returned ones. |
+| **AR manager** | Sign and send draft invoices, or return them to the supervisor with a note. Only the AR manager can turn off (unhalt) the kill switch. |
 
-## Tests
+BillBridge replaces neither role. The agent only explains and recommends; people decide.
 
-```bash
-python -m pytest              # 41 tests: M2 cases, M3 oversight and recovery, M4 controls
-python scripts/m3_cases.py    # the four M3 report cases; writes docs/m3/test_evidence.md
-python scripts/m4_controls.py # M4 blocked + normal cases; writes docs/m4/control_evidence.md
-```
+## Screens
 
-| Test | Input | Expected |
+1. **Period run.** This tab shows the run summary (auto-clear rate, exceptions decided, billable hours, run status). A bar chart shows recorded against billable hours for all 20 projects; hatched red marks hours above the contract cap that won't be billed. A pipeline-step checklist and a full project table sit beside and below it. Click an exception bar to open it for review.
+2. **Exception review.** This is the supervisor's queue, showing the 48-hour review window. For each item you see:
+   - units, recorded, standard and recommended hours
+   - the agent's confidence, labeled *not yet calibrated*
+   - the rationale
+   - verbatim contract citations
+   - the code-computed conflict
+   - the output checks: hours ≤ recorded, hours ≤ cap, quotes verbatim, schema valid
+
+   Validation blocks hours above recorded, hours above the §4.2 cap without a change order, and an override or hold without a note.
+3. **Invoices.** A list of drafts across clients, with status filters: needs AR sign-off, waiting on supervisor, returned, sent. Selecting a row opens its lines. The September Northline draft unlocks only when every exception is decided. Its approval is bound to a content version. **Retry send** shows that a duplicate send returns the existing invoice and doesn't create a second one.
+4. **Controls & audit log.**
+   - C1 untrusted-content guard: a button injects the M4 test instruction into note TT-0011, and the guard withholds it from the model and flags it to the reviewer.
+   - C2 redaction: a button adds a note with a phone number, email, SSN, bank account and API key. All five are redacted at intake.
+   - Kill switch: halt and unhalt.
+   - Audit log: a timestamped log of every step, decision and control event.
+5. **JSON output.** A live view of the data the run would write. It updates as you click through the other tabs, and it has a copy button.
+
+## JSON output and the repo
+
+The JSON tab uses the same field names as the pipeline code, so the team can point at real outputs during Q&A.
+
+| Dataset in the UI | Repo equivalent | Key fields |
 |---|---|---|
-| M2 case 1: clean run | P-101, 40 h, 5 units (8 h/unit) | Auto-cleared, zero model calls |
-| M2 case 2: complex exception | P-102, 120 h, 3 units (40 h/unit) | Agent cites §4.2 and recommends 30.0 h, confidence 0.82 |
-| M2 case 3: invalid input | P-102, units missing | Early stop, zero model calls, supervisor notified |
-| M3 case 1: approved run | Approvals arrive in a new process | One draft invoice in the receiver, P-102 at 30.0 h |
-| M3 case 2: rejection / timeout | Reject P-102; or no decision for 49 h | Line withheld; or escalated to AR manager, late approval refused, no invoice |
-| M3 case 3: duplicates and retry | Same event 3 times, double click, a 503, period-close twice | One effect, one invoice, one idempotency key, one run |
-| M3 case 4: crash and lost ack | Worker dies in the agent step; 504 after the invoice was created | Resume skips finished steps, no duplicate review items; lookup binds to the existing invoice |
-| Plus | Stale version, unknown event, unauthorized role, approval expiry, half-processed event, duplicate period | See [`tests/test_m3_oversight.py`](tests/test_m3_oversight.py) |
-| M4 C1 blocked | Injected note on TT-0011; edited contract | Not in model input; logged by id+hash; flagged; edited contract stops the run with 0 model calls |
-| M4 C1 normal | Genuine make-ready note, pinned contract | Note and §4.2 reach the model; invoice line 30.0 h |
-| M4 C2 blocked | Made-up phone, email, SSN, account, API key in notes | None of the values in model input, log, or any file written |
-| M4 C2 normal | Full mock period | Nothing redacted; M2 numbers unchanged. See [`tests/test_m4_controls.py`](tests/test_m4_controls.py) |
+| `metrics` | `billbridge/finalize.py` → `compute_metrics()` | `projects`, `auto_cleared`, `simple_exceptions`, `complex_exceptions`, `approved`, `rejected`, `human_reviewed`, `auto_clear_rate`, `model_calls` |
+| `invoicing_staging` | `finalize.py` → `staging_rows()` → `invoicing_staging.json` | `project_id`, `units`, `recorded_hours`, `billable_hours`, `resolution_source`, `supervisor_decision`, `contract_citations`, `approval` |
+| `review_queue` | `finalize.py` → `review_queue_rows()` → `review_queue.json` | `project_id`, `status`, `review_id`, `reason`, `recommendation` |
+| `review_queue[].recommendation` (P-102) | `billbridge/agent.py` → `AgentRecommendation` | `exception_classification`, `explanation`, `recommendation`, `recommended_billable_hours`, `confidence`, `citations[{section_id, quote}]` |
+| `invoices` | `billbridge/invoicing_sim.py` (simulated Invoicing System) | `invoice_id`, `status`, `billable_hours`, `content_version`, `idempotency_key` |
+| `audit_log` | `execution_log.json` | `time`, `actor`, `event` |
 
-## Repository layout
+The content-version hashes and the timestamps are made up for the demo. They don't match a real run.
 
-```
-run_reconciliation.py        CLI entry point
-billbridge/
-  __main__.py                M3 command line (run, review, event, inbox, tick, resume, ...)
-  workflow.py                Fixed-sequence orchestration, phases, checkpoint/resume, invoice commit
-  events.py                  Event handler: de-duplication, late/stale/unknown checks, timer
-  store.py                   SQLite state: runs, review queue, events, commits, execution log
-  invoicing_sim.py           Simulated Invoicing System (idempotency keys, fault injection)
-  loader.py                  Step 2: CSV and client-rule loading
-  validation.py              Step 3: validation and hours-to-units matching
-  detection.py               Step 4: none / simple / complex classification
-  rules_engine.py            Step 7a: rules for simple exceptions
-  contracts.py               Mock contract lookup (keyword retrieval over contract Markdown)
-  agent.py                   Steps 7b–9: AI agent, output schema, validation, retry
-  review.py                  Step 10: review proposal, conflict checks, reviewer view, simulated supervisor
-  guard.py                   M4 C1: contract pinning and instruction screening of untrusted text
-  redact.py                  M4 C2: sensitive-data redaction patterns
-  finalize.py                Step 11: staging, review queue, metrics
-  state.py, audit.py         Run state, checkpoint and execution log
-data/
-  time_tracking.csv          Mock hours (145 entries, period 2026-09)
-  units.csv                  Mock units (20 projects)
-  clients.json               Per-client billing rules
-  contracts/                 Mock contract documents
-examples/                    Sample supervisor decisions and event files (inbox = simulated webhook)
-scripts/                     demo_m3.sh walkthrough, m3_cases.py / m4_controls.py report evidence
-docs/m3/                     M3 design notes, decision records, diagrams, test evidence
-docs/m4/                     M4 report source, updated component diagram, control evidence
-tests/                       End-to-end tests
-```
+## Demo walkthrough (about 3 minutes)
 
-All data is synthetic. No real HR, client or contract data is used.
+1. **Period run:** "17 of 20 projects cleared on their own, which is 85%. Three need a person." Point at the P-102 bar and its large hatched area.
+2. Click the **P-102** bar. Walk through the rationale, the §4.2 quote, the 0.82 confidence (uncalibrated, and it never skips review) and the 27.6 h conflict. Click **Approve** at 30.0 h.
+3. Approve **P-107** and **P-114**. Optionally try an override without a note to show it's blocked.
+4. Switch to **AR manager**. On **Invoices**, open the Northline draft. Note the content version, then click **Sign and send**. The invoice INV-28129B84 shows 863.5 h. Click **Retry send** to show there's still only one invoice.
+5. **Controls & audit log:** click **Simulate injected field note**, then **Simulate note with personal data**. Halt the run, show that the supervisor can't unhalt it, then unhalt as AR manager. Scroll the audit log.
+6. **JSON output:** show `invoicing_staging` and `review_queue` and tie them to `finalize.py`.
 
-## Status
+## Limits
 
-| Component | Status |
-|---|---|
-| Input trigger, data loader, validation and matching | Implemented |
-| Exception detection, rules engine | Implemented |
-| AI exception agent (Anthropic API) | Implemented; live run with a real key not yet verified |
-| Schema validation, citation check, hours and quote safety bounds, retry and escalation | Implemented |
-| Contract lookup | Implemented with mock local files |
-| Human checkpoint (review item with evidence, rule, conflicts, version, expiry) | Implemented, command-line prompt |
-| Event handling (decision, timer, period close, commit retry) with de-duplication | Implemented; events from CLI and JSON files |
-| Durable state and resume from checkpoint | Implemented (SQLite) |
-| Invoice load with idempotency key, lookup after uncertain outcome | Implemented against a simulated Invoicing System |
-| Time-tracking, units and contract data | Mock |
-| Untrusted-content guard (C1), sensitive-data redaction (C2), kill switch | Implemented (M4) |
-| Sign-in and role table for reviewers (role is self-declared in events today) | Planned; condition for production |
-| Review web UI, notifications, Chroma index, monitoring dashboard | Planned |
+- The data is static mock data. The page doesn't run the Python pipeline or call a model, and the numbers come from the M2 to M4 mock runs.
+- There's no sign-in. The role buttons stand in for the role table that M4 lists as a pilot condition.
+- The review-window countdown, timestamps and content hashes are illustrative.
+- Nothing is saved: a page reload resets the state.
 
-## Roadmap (after M4)
+## Next step: a Streamlit version (optional)
 
-- Replace the self-declared reviewer role in decision events with sign-in and a role table.
-- Build a labeled set of 20+ complex cases to measure citation accuracy and calibrate confidence.
-- Replace the command-line checkpoint with a web review UI with SSO roles.
-- Replace SQLite with managed PostgreSQL and the keyword lookup with a Chroma index.
-- Run the live model path end to end with a real key and record cost and latency per call.
+A teammate suggested Streamlit. This HTML page is the better fit for presenting: one file, no install, and it opens anywhere. Streamlit is a Python framework that runs as a local app (`streamlit run app.py`). Its advantage is that it could import the `billbridge` package and show **real** pipeline output instead of simulated data:
+
+- run the mock period
+- read `review_queue.json` and `invoicing_staging.json`
+- record supervisor decisions through the same code path as `python -m billbridge review`
+
+That would replace the CLI review screen from M3 with a web screen, which is the next step M3 and M4 name for a pilot.
+
+---
+Team 3 · BillBridge · Enterprise AI Group Project. Prototype prepared December 2026.
