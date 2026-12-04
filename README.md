@@ -9,7 +9,6 @@ This folder holds a single-file, interactive prototype of the BillBridge reconci
 | `billbridge_console.html` | The prototype. Self-contained HTML, CSS and JavaScript with no external dependencies. |
 | `README.md` | This write-up. |
 
-A hosted copy is also published as a private Claude artifact for the presentation. Only people the owner shares it with can open it.
 
 ## How to open it
 
