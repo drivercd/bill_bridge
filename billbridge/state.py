@@ -73,7 +73,7 @@ class RunState:
         return asdict(self)
 
     def save_checkpoint(self, path: Path) -> None:
-        path.write_text(json.dumps(self.to_dict(), indent=2))
+        path.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
     @classmethod
     def from_dict(cls, data: dict) -> "RunState":

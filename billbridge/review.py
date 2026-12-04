@@ -173,7 +173,7 @@ class SimulatedSupervisor:
 
     @classmethod
     def from_file(cls, path: Path, default_decision: str | None = "approve") -> "SimulatedSupervisor":
-        return cls(json.loads(Path(path).read_text()), default_decision)
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")), default_decision)
 
     def review(self, record: ProjectRecord) -> dict | None:
         """Return {"decision", "billable_hours", "note"} or None to leave it in the queue."""

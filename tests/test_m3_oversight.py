@@ -320,3 +320,18 @@ def test_validator_rejects_unsafe_hours():
     body["recommended_billable_hours"] = 30.0
     with pytest.raises(ValueError, match="verbatim"):
         validate_output(json.dumps(body), {"3.3"}, max_hours=30.0, section_text={"3.3": "Hours are billable only when"})
+
+
+def test_demo_inbox_matches_current_review_versions(data_dir, out_dir):
+    """The example inbox (scripts/demo_m3.sh) must carry the content versions a fresh
+    run-demo0001 produces, or every demo decision is refused as stale."""
+    from pathlib import Path
+
+    w = wf(data_dir, out_dir)
+    w.run("2026-09", run_id="run-demo0001")
+    current = {i["review_id"]: i["content_version"] for i in w.store.reviews(run_id="run-demo0001")}
+    inbox = Path(__file__).resolve().parent.parent / "examples" / "inbox"
+    for path in sorted(inbox.glob("*.json")):
+        event = json.loads(path.read_text())
+        if event.get("type") == "review.decision":
+            assert event["content_version"] == current[event["review_id"]], path.name

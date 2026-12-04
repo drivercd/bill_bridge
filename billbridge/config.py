@@ -34,5 +34,5 @@ def halt_reason(out_dir) -> str | None:
         return f"BILLBRIDGE_HALT={os.environ['BILLBRIDGE_HALT']}"
     path = Path(out_dir) / HALT_FILE
     if path.exists():
-        return path.read_text().strip() or "halt file present"
+        return path.read_text(encoding="utf-8").strip() or "halt file present"
     return None

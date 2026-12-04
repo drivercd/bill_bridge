@@ -74,7 +74,7 @@ class Svg:
                 f"<path d='M0,0 L10,5 L0,10 z' fill='{INK}'/></marker></defs>")
         svg = (f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {self.w} {self.h}' width='{self.w}' height='{self.h}'>"
                f"<rect width='100%' height='100%' fill='#ffffff'/>{defs}{''.join(self.parts)}</svg>")
-        (HERE / name).write_text(svg)
+        (HERE / name).write_text(svg, encoding="utf-8")
 
 
 def component():

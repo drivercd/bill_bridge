@@ -70,7 +70,9 @@ def sha256_text(text: str) -> str:
 
 
 def file_sha256(path: Path) -> str:
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    # Line endings are normalized to LF first, so a Windows checkout (git autocrlf)
+    # gives the same fingerprint as the approved file. Any change to the text still fails.
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 class ContractIntegrityError(Exception):

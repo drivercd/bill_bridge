@@ -17,7 +17,7 @@ class DataLoadError(Exception):
 def read_csv(path: Path, required_columns: set[str]) -> list[dict]:
     if not path.exists():
         raise DataLoadError(f"source file not found: {path}")
-    with path.open(newline="") as f:
+    with path.open(newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         missing = required_columns - set(reader.fieldnames or [])
         if missing:
@@ -29,7 +29,7 @@ def load_clients(data_dir: Path) -> dict:
     path = data_dir / "clients.json"
     if not path.exists():
         raise DataLoadError(f"client rules not found: {path}")
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def load_period(data_dir: Path, billing_period: str, project_id: str | None = None):

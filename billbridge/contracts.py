@@ -35,7 +35,7 @@ class ContractLibrary:
         self._sections: dict[str, list[ContractSection]] = {}
         for client_id, rules in clients.items():
             path = data_dir / rules["contract"]
-            self._sections[client_id] = parse_sections(path.read_text()) if path.exists() else []
+            self._sections[client_id] = parse_sections(path.read_text(encoding="utf-8")) if path.exists() else []
 
     def sections(self, client_id: str) -> list[ContractSection]:
         return self._sections.get(client_id, [])

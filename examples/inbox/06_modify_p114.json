@@ -2,7 +2,7 @@
   "event_id": "webhook-0005",
   "type": "review.decision",
   "review_id": "RV-demo0001-P-114",
-  "content_version": "9feb303be2c8",
+  "content_version": "a38f6b978a86",
   "decision": "modify",
   "reviewer": "billing supervisor (demo)",
   "role": "supervisor",

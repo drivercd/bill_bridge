@@ -210,6 +210,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Run {run['run_id']} saved at step {run['current_step']}. Resume with:")
             print(f"  python -m billbridge resume {run['run_id']}")
             return 3
+        except ValueError as exc:
+            print(f"ERROR: {exc}")
+            return 1
         print_state(state)
         if state.status == "awaiting_review":
             print("Next: python -m billbridge review --reviewer <name>")
@@ -219,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out_dir.mkdir(parents=True, exist_ok=True)
         flag = args.out_dir / config.HALT_FILE
         if cmd == "halt":
-            flag.write_text(f"{args.reason} (by {args.by})")
+            flag.write_text(f"{args.reason} (by {args.by})", encoding="utf-8")
             print(f"HALTED: {flag} written. No run will call the model or load an invoice until `unhalt`.")
         else:
             flag.unlink(missing_ok=True)
@@ -231,7 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_review(args, wf)
     if cmd == "event":
         for path in args.files:
-            print_result({"file": path.name, **wf.handle_event(json.loads(path.read_text()))})
+            print_result({"file": path.name, **wf.handle_event(json.loads(path.read_text(encoding="utf-8")))})
         return 0
     if cmd == "inbox":
         for result in process_inbox(wf, args.folder):

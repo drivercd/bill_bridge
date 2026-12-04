@@ -196,7 +196,7 @@ def process_inbox(workflow, inbox: Path) -> list[dict]:
     results = []
     for path in sorted(Path(inbox).glob("*.json")):
         try:
-            event = json.loads(path.read_text())
+            event = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             results.append({"file": path.name, "outcome": "rejected", "detail": f"not JSON: {exc.msg}"})
             continue

@@ -82,5 +82,5 @@ def compute_metrics(state: RunState) -> dict:
 
 
 def write_outputs(state: RunState, out_dir: Path) -> None:
-    (out_dir / "invoicing_staging.json").write_text(json.dumps(staging_rows(state), indent=2))
-    (out_dir / "review_queue.json").write_text(json.dumps(review_queue_rows(state), indent=2))
+    (out_dir / "invoicing_staging.json").write_text(json.dumps(staging_rows(state), indent=2), encoding="utf-8")
+    (out_dir / "review_queue.json").write_text(json.dumps(review_queue_rows(state), indent=2), encoding="utf-8")

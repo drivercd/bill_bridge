@@ -50,4 +50,4 @@ class ExecutionLog:
             self.store.append_log(entry)
 
     def save(self, path: Path) -> None:
-        path.write_text(json.dumps(self.entries, indent=2))
+        path.write_text(json.dumps(self.entries, indent=2), encoding="utf-8")

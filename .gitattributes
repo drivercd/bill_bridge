@@ -1,0 +1,5 @@
+# Keep data and examples byte-identical across platforms. The contract file is
+# pinned by SHA-256 in data/clients.json (M4 control C1).
+data/** text eol=lf
+examples/** text eol=lf
+*.sh text eol=lf
